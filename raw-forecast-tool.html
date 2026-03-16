@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Raw Forecast Tool • LIVE + Max Highlight</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <style>
+        body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 20px; }
+        .container { max-width: 1000px; margin: auto; background: #1e2937; padding: 30px; border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        h1 { text-align: center; margin-bottom: 5px; }
+        .subtitle { text-align: center; color: #94a3b8; }
+        .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px; }
+        label { display: block; margin-bottom: 5px; font-weight: 600; }
+        input, select, button { width: 100%; padding: 12px; border-radius: 8px; border: none; font-size: 16px; }
+        input, select { background: #334155; color: #e2e8f0; }
+        button { background: #3b82f6; color: white; font-weight: bold; cursor: pointer; }
+        button:hover { background: #2563eb; }
+        .auto-toggle { display: flex; align-items: center; gap: 10px; margin: 15px 0; }
+        .result { margin-top: 30px; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 10px; text-align: left; border-bottom: 1px solid #475569; }
+        .max-temp { color: #ef4444; font-weight: bold; background: rgba(239,68,68,0.15); }
+        .chart-container { height: 420px; margin: 25px 0; }
+        .last-updated { text-align: center; font-size: 14px; color: #94a3b8; margin: 10px 0; }
+        .download { background: #22c55e; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🌡️ Raw Weather Forecast Tool — LIVE + Max Highlight</h1>
+        <p class="subtitle">Auto-refreshes • Highlights highest temp in <span style="color:#ef4444">red</span></p>
+
+        <div class="form-grid">
+            <div>
+                <label>Latitude</label>
+                <input type="text" id="lat" value="51.5053">
+            </div>
+            <div>
+                <label>Longitude</label>
+                <input type="text" id="lon" value="0.0553">
+            </div>
+            <div>
+                <label>Quick Preset</label>
+                <select id="preset" onchange="applyPreset()">
+                    <option value="">— Select —</option>
+                    <option value="51.5053,0.0553" selected>London City Airport (EGLC)</option>
+                    <option value="49.0097,2.5478">Paris Charles de Gaulle</option>
+                    <option value="51.5074,-0.1278">Central London</option>
+                </select>
+            </div>
+            <div>
+                <label>Start Date</label>
+                <input type="date" id="startDate">
+            </div>
+            <div>
+                <label>End Date</label>
+                <input type="date" id="endDate">
+            </div>
+            <div>
+                <label>Model</label>
+                <select id="model">
+                    <option value="best">Best (Recommended)</option>
+                    <option value="ecmwf">ECMWF (most accurate for UK)</option>
+                    <option value="gfs">GFS</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="auto-toggle">
+            <input type="checkbox" id="autoRefresh" checked>
+            <label for="autoRefresh">Auto-refresh every 30 minutes (LIVE)</label>
+        </div>
+
+        <button onclick="fetchForecast()">🔄 Refresh Now</button>
+
+        <div id="status" class="last-updated"></div>
+
+        <div class="result" id="result" style="display:none;">
+            <h2 id="locationTitle"></h2>
+            <div class="last-updated" id="lastUpdated"></div>
+            
+            <div class="chart-container">
+                <canvas id="tempChart"></canvas>
+            </div>
+            <table id="dataTable">
+                <thead><tr><th>Time (London)</th><th>Temperature (°C)</th></tr></thead>
+                <tbody></tbody>
+            </table>
+
+            <div style="margin-top:20px; display:flex; gap:10px;">
+                <button class="download" onclick="downloadCSV()">📥 Download CSV</button>
+                <button onclick="showRawJSON()">📋 Show Raw JSON</button>
+            </div>
+            <div id="rawJSON" style="display:none; background:#1e2937; padding:15px; margin-top:15px; font-family:monospace; overflow:auto; max-height:300px;"></div>
+        </div>
+    </div>
+
+    <script>
+        let autoInterval = null;
+        let currentData = null;
+        let chart = null;
+
+        function setDefaultDates() {
+            const start = new Date();
+            start.setDate(start.getDate() + 1);
+            const end = new Date(start);
+            end.setDate(end.getDate() + 7);
+            document.getElementById('startDate').value = start.toISOString().split('T')[0];
+            document.getElementById('endDate').value = end.toISOString().split('T')[0];
+        }
+
+        function applyPreset() {
+            const v = document.getElementById('preset').value;
+            if (v) {
+                const [lat, lon] = v.split(',');
+                document.getElementById('lat').value = lat;
+                document.getElementById('lon').value = lon;
+            }
+        }
+
+        async function fetchForecast() {
+            const lat = parseFloat(document.getElementById('lat').value);
+            const lon = parseFloat(document.getElementById('lon').value);
+            const start = document.getElementById('startDate').value;
+            const end = document.getElementById('endDate').value;
+            const modelSel = document.getElementById('model').value;
+
+            let url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=temperature_2m&timezone=Europe/London&start_date=${start}&end_date=${end}`;
+            if (modelSel === "ecmwf") url = url.replace('/forecast', '/ecmwf');
+            if (modelSel === "gfs") url = url.replace('/forecast', '/gfs');
+
+            const status = document.getElementById('status');
+            status.textContent = "Fetching latest raw model...";
+
+            try {
+                const res = await fetch(url);
+                const data = await res.json();
+                if (data.error) throw new Error(data.reason || "No data");
+
+                currentData = data;
+                renderTable(data);
+                renderChart(data);
+                document.getElementById('result').style.display = "block";
+                document.getElementById('locationTitle').textContent = `Raw Forecast — ${lat.toFixed(4)}, ${lon.toFixed(4)} (${start} → ${end})`;
+                
+                const now = new Date();
+                document.getElementById('lastUpdated').textContent = `Last updated: ${now.toLocaleTimeString('en-GB')} (auto-refreshes every 30 min)`;
+                status.textContent = "✅ LIVE • Using latest ECMWF/GFS model run";
+            } catch (e) {
+                status.textContent = "❌ " + e.message;
+            }
+        }
+
+        function renderTable(data) {
+            const tbody = document.querySelector('#dataTable tbody');
+            tbody.innerHTML = '';
+
+            const times = data.hourly.time;
+            const temps = data.hourly.temperature_2m;
+
+            // Find max temperature
+            const maxTemp = Math.max(...temps);
+            const maxIndices = temps.reduce((arr, val, idx) => {
+                if (val === maxTemp) arr.push(idx);
+                return arr;
+            }, []);
+
+            times.forEach((t, i) => {
+                const isMax = maxIndices.includes(i);
+                const row = document.createElement('tr');
+                row.innerHTML = `
+                    <td>${new Date(t).toLocaleString('en-GB')}</td>
+                    <td class="${isMax ? 'max-temp' : ''}">
+                        ${temps[i].toFixed(1)}°C${isMax ? ' (highest)' : ''}
+                    </td>
+                `;
+                tbody.appendChild(row);
+            });
+        }
+
+        function renderChart(data) {
+            const ctx = document.getElementById('tempChart');
+            if (chart) chart.destroy();
+
+            const temps = data.hourly.temperature_2m;
+            const maxTemp = Math.max(...temps);
+            const backgroundColors = temps.map(t => t === maxTemp ? 'rgba(239, 68, 68, 0.6)' : 'rgba(59, 130, 246, 0.4)');
+            const borderColors = temps.map(t => t === maxTemp ? '#ef4444' : '#3b82f6');
+
+            chart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: data.hourly.time.map(t => new Date(t).toLocaleString('en-GB', {month:'short', day:'numeric', hour:'numeric'})),
+                    datasets: [{
+                        label: 'Temperature °C',
+                        data: temps,
+                        borderColor: borderColors,
+                        backgroundColor: backgroundColors,
+                        tension: 0.3,
+                        pointBackgroundColor: borderColors,
+                        pointRadius: temps.map(t => t === maxTemp ? 6 : 3),
+                        pointHoverRadius: 8
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: { y: { title: { display: true, text: '°C' } } }
+                }
+            });
+        }
+
+        function downloadCSV() {
+            if (!currentData) return;
+            let csv = "Time,Temperature(°C)\n";
+            currentData.hourly.time.forEach((t,i) => csv += `${t},${currentData.hourly.temperature_2m[i]}\n`);
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}));
+            a.download = `raw-forecast-${document.getElementById('startDate').value}.csv`;
+            a.click();
+        }
+
+        function showRawJSON() {
+            const div = document.getElementById('rawJSON');
+            div.style.display = div.style.display === 'none' ? 'block' : 'none';
+            if (div.style.display === 'block') div.textContent = JSON.stringify(currentData, null, 2);
+        }
+
+        // Auto-refresh logic
+        function startAutoRefresh() {
+            if (autoInterval) clearInterval(autoInterval);
+            autoInterval = setInterval(() => {
+                if (document.getElementById('autoRefresh').checked) fetchForecast();
+            }, 30 * 60 * 1000); // 30 minutes
+        }
+
+        // Initialize
+        window.onload = () => {
+            setDefaultDates();
+            document.getElementById('autoRefresh').addEventListener('change', () => {
+                if (document.getElementById('autoRefresh').checked) startAutoRefresh();
+            });
+            fetchForecast();           // initial load
+            startAutoRefresh();        // start LIVE mode
+        };
+    </script>
+</body>
+</html>
